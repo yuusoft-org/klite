@@ -486,5 +486,39 @@ describe('Worker', () => {
       
       consoleSpy.mockRestore();
     });
+
+    it('should log startup and handle SIGINT while running', async () => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const listenersBefore = process.listeners('SIGINT');
+      const config = {
+        topics: {
+          test: {
+            consumerGroups: {
+              group1: {
+                partitions: [0],
+                endpoint: 'https://example.com',
+                batchSize: 10,
+                interval: '50ms'
+              }
+            }
+          }
+        }
+      };
+
+      workerPromise = startWorker({ db, config, signal: abortController.signal });
+      await new Promise(resolve => setTimeout(resolve, 20));
+
+      try {
+        expect(consoleSpy).toHaveBeenCalledWith('Worker started successfully');
+        expect(process.listenerCount('SIGINT')).toBeGreaterThan(listenersBefore.length);
+      } finally {
+        abortController.abort();
+        await workerPromise;
+        for (const listener of process.listeners('SIGINT')) {
+          if (!listenersBefore.includes(listener)) process.off('SIGINT', listener);
+        }
+        consoleSpy.mockRestore();
+      }
+    });
   });
 });

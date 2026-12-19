@@ -2,7 +2,6 @@ import { decode } from '@msgpack/msgpack';
 
 export function createConsumer({ db, group }) {
   let offsetTableEnsured = false;
-  const committedOffsets = new Set();
   
   async function ensureOffsetTable() {
     if (offsetTableEnsured) return;
@@ -23,8 +22,6 @@ export function createConsumer({ db, group }) {
   async function getLastOffset(topic, partition) {
     await ensureOffsetTable();
     
-    const key = `${group}:${topic}:${partition}`;
-    
     const result = await db.execute({
       sql: `SELECT commit_offset FROM klite_consumer_offsets 
             WHERE consumer_group = ? AND topic = ? AND partition = ?`,
@@ -32,7 +29,6 @@ export function createConsumer({ db, group }) {
     });
     
     if (result.rows.length > 0) {
-      committedOffsets.add(key);
       return result.rows[0].commit_offset;
     }
     return -1;
@@ -69,37 +65,16 @@ export function createConsumer({ db, group }) {
 
   async function commit(topic, partition, offset) {
     await ensureOffsetTable();
-    
-    const key = `${group}:${topic}:${partition}`;
-    
-    if (committedOffsets.has(key)) {
-      // Row exists, use UPDATE directly
-      await db.execute({
-        sql: `UPDATE klite_consumer_offsets 
-              SET commit_offset = ?, updated_at = CURRENT_TIMESTAMP
-              WHERE consumer_group = ? AND topic = ? AND partition = ?`,
-        args: [offset, group, topic, partition]
-      });
-    } else {
-      // First commit, try INSERT
-      try {
-        await db.execute({
-          sql: `INSERT INTO klite_consumer_offsets (consumer_group, topic, partition, commit_offset, updated_at) 
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-          args: [group, topic, partition, offset]
-        });
-        committedOffsets.add(key);
-      } catch (err) {
-        // Row already exists (race condition), use UPDATE
-        await db.execute({
-          sql: `UPDATE klite_consumer_offsets 
-                SET commit_offset = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE consumer_group = ? AND topic = ? AND partition = ?`,
-          args: [offset, group, topic, partition]
-        });
-        committedOffsets.add(key);
-      }
-    }
+
+    // One upsert, so a failed write throws instead of being cached as
+    // committed, and a missing offset row is recreated.
+    await db.execute({
+      sql: `INSERT INTO klite_consumer_offsets (consumer_group, topic, partition, commit_offset, updated_at)
+            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(consumer_group, topic, partition)
+            DO UPDATE SET commit_offset = excluded.commit_offset, updated_at = CURRENT_TIMESTAMP`,
+      args: [group, topic, partition, offset]
+    });
   }
 
   return { fetch, commit };

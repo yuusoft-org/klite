@@ -123,6 +123,12 @@ describe('Producer', () => {
       expect(decode(result.rows[1].data)).toEqual({ order: 2 });
       expect(decode(result.rows[2].data)).toEqual({ order: 3 });
     });
+
+    it('should return a no-op result for an empty batch', async () => {
+      const result = await producer.sendBatch('empty', 0, []);
+
+      expect(result).toEqual({ firstOffset: null, count: 0 });
+    });
   });
 
   describe('flush', () => {
@@ -145,6 +151,21 @@ describe('Producer', () => {
       
       expect(result0.rows[0].count).toBe(2);
       expect(result1.rows[0].count).toBe(1);
+    });
+
+    it('should flush a topic containing a colon', async () => {
+      const slowProducer = createProducer({ db, batchDelay: 1000 });
+      const promise = slowProducer.send('a:b', 0, { msg: 1 });
+      // Let send() register the pending batch before flushing.
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      await slowProducer.flush();
+
+      const result = await Promise.race([
+        promise,
+        new Promise(resolve => setTimeout(() => resolve(null), 100))
+      ]);
+      expect(result).toEqual({ offset: 1 });
     });
   });
 
@@ -169,6 +190,11 @@ describe('Producer', () => {
       );
       
       expect(tables.rows.length).toBe(1);
+    });
+
+    it('should reject a send that cannot be encoded instead of hanging', async () => {
+      await expect(producer.send('test', 0, { value: 10n }))
+        .rejects.toThrow('Unrecognized object');
     });
   });
 });
