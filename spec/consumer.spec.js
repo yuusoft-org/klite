@@ -111,7 +111,7 @@ describe('Consumer', () => {
       expect(messages.length).toBe(0);
     });
 
-    it('should use UPDATE after first commit for performance', async () => {
+    it('should keep a single offset row across commits', async () => {
       await producer.send('test', 0, { msg: 1 });
       await producer.send('test', 0, { msg: 2 });
       await producer.send('test', 0, { msg: 3 });
@@ -146,6 +146,35 @@ describe('Consumer', () => {
       expect(messages0.length).toBe(1);
       expect(messages0[0].offset).toBe(2);
       expect(messages1.length).toBe(0); // All committed in partition 1
+    });
+
+    it('should surface a commit failure that is not a duplicate row', async () => {
+      const failingDb = {
+        execute: async (query) => {
+          const sql = typeof query === 'string' ? query : query.sql;
+          if (sql.includes('INSERT')) throw new Error('database is locked');
+          return { rows: [], rowsAffected: 0 };
+        }
+      };
+      const failingConsumer = createConsumer({ db: failingDb, group: 'test-group' });
+
+      await expect(failingConsumer.commit('test', 0, 1))
+        .rejects.toThrow('database is locked');
+      // The failed commit must not be cached as done.
+      await expect(failingConsumer.commit('test', 0, 2))
+        .rejects.toThrow('database is locked');
+    });
+
+    it('should commit again after the offset row is deleted', async () => {
+      await producer.send('test', 0, { msg: 1 });
+      await producer.send('test', 0, { msg: 2 });
+
+      await consumer.commit('test', 0, 1);
+      await db.execute('DELETE FROM klite_consumer_offsets');
+      await consumer.commit('test', 0, 2);
+
+      const messages = await consumer.fetch('test', 0);
+      expect(messages.length).toBe(0);
     });
   });
 

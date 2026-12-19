@@ -104,12 +104,16 @@ export async function startWorker({ db, config, signal }) {
     }
   }
   
-  await Promise.all(startPromises);
-  console.log('Worker started successfully');
-  
-  // Keep the process alive
-  process.on('SIGINT', () => {
+  const onSigint = () => {
     console.log('Shutting down worker...');
     process.exit(0);
-  });
+  };
+  process.on('SIGINT', onSigint);
+  console.log('Worker started successfully');
+
+  try {
+    await Promise.all(startPromises);
+  } finally {
+    process.off('SIGINT', onSigint);
+  }
 }

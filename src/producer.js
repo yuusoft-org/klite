@@ -2,7 +2,7 @@ import { encode } from '@msgpack/msgpack';
 
 export function createProducer({ db, batchDelay = 10 }) {
   const ensuredTables = new Set();
-  const pendingBatches = new Map(); // key: "topic:partition", value: { messages, callbacks, timer }
+  const pendingBatches = new Map(); // key: "topic:partition", value: { topic, partition, messages, callbacks, timer }
   
   async function ensureTable(topic, partition) {
     const tableName = `klite_${topic}_${partition}`;
@@ -27,12 +27,12 @@ export function createProducer({ db, batchDelay = 10 }) {
     clearTimeout(pending.timer);
     
     const tableName = `klite_${topic}_${partition}`;
-    const batch = pending.messages.map(msg => ({
-      sql: `INSERT INTO "${tableName}" (data) VALUES (?)`,
-      args: [encode(msg)]
-    }));
-    
+
     try {
+      const batch = pending.messages.map(msg => ({
+        sql: `INSERT INTO "${tableName}" (data) VALUES (?)`,
+        args: [encode(msg)]
+      }));
       const results = await db.batch(batch);
       const firstOffset = Number(results[0].lastInsertRowid);
       
@@ -53,7 +53,7 @@ export function createProducer({ db, batchDelay = 10 }) {
     let pending = pendingBatches.get(key);
     
     if (!pending) {
-      pending = { messages: [], callbacks: [], timer: null };
+      pending = { topic, partition, messages: [], callbacks: [], timer: null };
       pendingBatches.set(key, pending);
     }
     
@@ -76,6 +76,8 @@ export function createProducer({ db, batchDelay = 10 }) {
   }
 
   async function sendBatch(topic, partition, messages) {
+    if (messages.length === 0) return { firstOffset: null, count: 0 };
+
     await ensureTable(topic, partition);
     
     // For explicit batch sends, bypass the auto-batching and send immediately
@@ -98,9 +100,8 @@ export function createProducer({ db, batchDelay = 10 }) {
   // Flush all pending batches on shutdown
   async function flush() {
     const promises = [];
-    for (const [key] of pendingBatches) {
-      const [topic, partition] = key.split(':');
-      promises.push(flushBatch(topic, partition));
+    for (const pending of pendingBatches.values()) {
+      promises.push(flushBatch(pending.topic, pending.partition));
     }
     await Promise.all(promises);
   }
